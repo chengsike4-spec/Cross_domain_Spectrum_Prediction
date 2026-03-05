@@ -1,0 +1,22 @@
+# --- datasets / large files ---
+*.csv
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.npy
+*.npz
+
+# --- experiment outputs ---
+outputs/
+runs/
+logs/
+
+# --- python cache ---
+__pycache__/
+*.pyc
+
+# --- IDE / OS ---
+.idea/
+.vscode/
+.DS_Store
