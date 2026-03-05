@@ -47,6 +47,39 @@ def parse_viz_bins(viz_bins: str, freq: int) -> List[int]:
     return bins
 
 
+def apply_source_scale_augmentation(
+    x_his: torch.Tensor,
+    y_fut: torch.Tensor,
+    prob: float,
+    a_min: float,
+    a_max: float,
+    b_min: float,
+    b_max: float,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Source-only affine augmentation: apply x<-a*x+b and y<-a*y+b per sample.
+    """
+    if prob <= 0.0:
+        return x_his, y_fut
+    if a_min > a_max:
+        raise ValueError(f"aug_a_min must be <= aug_a_max, got {a_min} > {a_max}")
+    if b_min > b_max:
+        raise ValueError(f"aug_b_min must be <= aug_b_max, got {b_min} > {b_max}")
+
+    bsz = x_his.size(0)
+    mask = torch.rand(bsz, device=x_his.device) < float(prob)  # (B,)
+    if not bool(mask.any()):
+        return x_his, y_fut
+
+    a = torch.empty(bsz, 1, 1, device=x_his.device, dtype=x_his.dtype).uniform_(float(a_min), float(a_max))
+    b = torch.empty(bsz, 1, 1, device=x_his.device, dtype=x_his.dtype).uniform_(float(b_min), float(b_max))
+
+    x_aug = a * x_his + b
+    y_aug = a * y_fut + b
+    m = mask.view(-1, 1, 1)
+    return torch.where(m, x_aug, x_his), torch.where(m, y_aug, y_fut)
+
+
 def evaluate_zero_shot(
     align_encoder: AlignmentEncoder,
     memory_bank: MemoryBank,
@@ -208,6 +241,9 @@ def stage_a_alignment_pretrain(
             x_his, _y_fut, loc_id, _t_index, _sample_id = batch
             x_his = x_his.to(device)    # (B, 50, 250)
             loc_id = loc_id.to(device)  # (B,)
+            assert bool(torch.all(loc_id != int(args.target_loc))), (
+                f"Source-only violation in Stage A: found target_loc={args.target_loc} in source batch"
+            )
 
             out = align_encoder(x_his)
             z = out["z"]
@@ -351,16 +387,30 @@ def stage_c_train_diffusion(
 
         loss_meter = 0.0
         diff_meter = 0.0
-        pred_meter = 0.0
         reg_meter = 0.0
         n_batches = 0
 
         for batch in source_loader:
-            x_his, y_fut, _loc_id, t_index, sample_id = batch
+            x_his, y_fut, loc_id, t_index, sample_id = batch
             x_his = x_his.to(device)      # (B, 50, 250)
             y_fut = y_fut.to(device)      # (B, 10, 250)
+            loc_id = loc_id.to(device)
             t_index = t_index.to(device)  # (B,)
             sample_id = sample_id.to(device)
+            assert bool(torch.all(loc_id != int(args.target_loc))), (
+                f"Source-only violation in Stage C: found target_loc={args.target_loc} in source batch"
+            )
+
+            if args.use_scale_aug:
+                x_his, y_fut = apply_source_scale_augmentation(
+                    x_his=x_his,
+                    y_fut=y_fut,
+                    prob=float(args.aug_prob),
+                    a_min=float(args.aug_a_min),
+                    a_max=float(args.aug_a_max),
+                    b_min=float(args.aug_b_min),
+                    b_max=float(args.aug_b_max),
+                )
 
             if args.freeze_align:
                 with torch.no_grad():
@@ -386,17 +436,17 @@ def stage_c_train_diffusion(
             t_e = t_embed(t_index)           # (B, 64)
             cond = cond_fusion(z, e_h, e_p, t_e)  # (B, 256)
 
-            loss_diff, base_pred = ddpm.loss_and_x0(y_fut, cond)
-
             if domain_adapter is not None:
-                pred, gamma, beta = domain_adapter(base_pred, x_his)
-                loss_reg = args.lambda_gamma * torch.mean((gamma - 1.0) ** 2) + args.lambda_beta * torch.mean(beta ** 2)
+                gamma, beta = domain_adapter.encoder(x_his)
+                loss_reg = args.lambda_g * torch.mean((gamma - 1.0) ** 2) + args.lambda_b * torch.mean(beta ** 2)
+                y_fut_train = y_fut * gamma.unsqueeze(1) + beta.unsqueeze(1)
             else:
-                pred = base_pred
                 loss_reg = torch.zeros((), device=device)
+                y_fut_train = y_fut
 
-            loss_pred = torch.nn.functional.mse_loss(pred, y_fut)
-            loss = loss_diff + args.lambda_pred * loss_pred + loss_reg
+            loss_diff = ddpm.loss(y_fut_train, cond)
+
+            loss = loss_diff + loss_reg
 
             optimizer.zero_grad()
             loss.backward()
@@ -405,17 +455,15 @@ def stage_c_train_diffusion(
 
             loss_meter += float(loss.item())
             diff_meter += float(loss_diff.item())
-            pred_meter += float(loss_pred.item())
             reg_meter += float(loss_reg.item())
             n_batches += 1
 
         mean_loss = loss_meter / max(n_batches, 1)
         mean_diff = diff_meter / max(n_batches, 1)
-        mean_pred = pred_meter / max(n_batches, 1)
         mean_reg = reg_meter / max(n_batches, 1)
         print(
             f"[Stage C] Epoch {epoch:03d}/{args.epochs_diff:03d} "
-            f"Total={mean_loss:.6f} Diff={mean_diff:.6f} Pred={mean_pred:.6f} Reg={mean_reg:.6f}"
+            f"Total={mean_loss:.6f} Diff={mean_diff:.6f} Reg={mean_reg:.6f}"
         )
 
         if mean_loss < best_loss:
@@ -529,9 +577,19 @@ def parse_args():
     parser.add_argument("--no_domain_adapter", action="store_true")
     parser.add_argument("--adapter_patch_size", type=int, default=10)
     parser.add_argument("--adapter_hidden_dim", type=int, default=128)
-    parser.add_argument("--lambda_pred", type=float, default=1.0)
-    parser.add_argument("--lambda_gamma", type=float, default=1e-3)
-    parser.add_argument("--lambda_beta", type=float, default=1e-3)
+    parser.add_argument("--lambda_g", type=float, default=1e-3)
+    parser.add_argument("--lambda_b", type=float, default=1e-3)
+
+    # Source-only scale augmentation
+    aug_group = parser.add_mutually_exclusive_group()
+    aug_group.add_argument("--use_scale_aug", dest="use_scale_aug", action="store_true")
+    aug_group.add_argument("--no_use_scale_aug", dest="use_scale_aug", action="store_false")
+    parser.set_defaults(use_scale_aug=True)
+    parser.add_argument("--aug_prob", type=float, default=0.5)
+    parser.add_argument("--aug_a_min", type=float, default=0.9)
+    parser.add_argument("--aug_a_max", type=float, default=1.1)
+    parser.add_argument("--aug_b_min", type=float, default=-2.0)
+    parser.add_argument("--aug_b_max", type=float, default=2.0)
 
     # Misc
     parser.add_argument("--seed", type=int, default=42)

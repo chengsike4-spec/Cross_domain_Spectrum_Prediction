@@ -5,6 +5,17 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
+def moving_average(x: np.ndarray, window: int = 25) -> np.ndarray:
+    if window <= 1:
+        return x
+
+    pad = window // 2
+    x_pad = np.pad(x, (pad, pad), mode="edge")
+    kernel = np.ones(window) / window
+    y = np.convolve(x_pad, kernel, mode="valid")
+    return y
+
+
 def plot_longcurve_raw(
     gt_long_orig: np.ndarray,
     pred_long_raw: np.ndarray,
@@ -12,6 +23,7 @@ def plot_longcurve_raw(
     target_loc: int,
     eval_stride: int,
     save_path: str,
+    plot_smooth: int = 0,
 ) -> None:
     """
     3x1 long-curve plot for selected bins.
@@ -26,8 +38,14 @@ def plot_longcurve_raw(
 
     for i, f_idx in enumerate(viz_bins):
         ax = axes[i]
+        if int(plot_smooth) > 1:
+            pred_plot = moving_average(pred_long_raw[:, f_idx], window=int(plot_smooth))
+            pred_label = "Pred_raw (smoothed)"
+        else:
+            pred_plot = pred_long_raw[:, f_idx]
+            pred_label = "Pred_raw"
         ax.plot(x, gt_long_orig[:, f_idx], label="GT", linewidth=1.5)
-        ax.plot(x, pred_long_raw[:, f_idx], label="Pred_raw", linewidth=1.5, linestyle="--")
+        ax.plot(x, pred_plot, label=pred_label, linewidth=1.5, linestyle="--")
         ax.set_ylabel("Power/RSS")
         ax.set_title(f"Target {target_loc} | Bin {f_idx} | stride={eval_stride}")
         ax.legend(loc="best")

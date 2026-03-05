@@ -97,6 +97,15 @@ def evaluate_target_domain(
         f"Target eval windows: {len(target_eval_dataset)} / {split.n_windows}; "
         f"eval_stride={cfg['eval_stride']}; cover_tail={cfg['cover_tail']}"
     )
+    num_samples = int(cfg.get("num_samples", 1))
+    if num_samples <= 0:
+        raise ValueError(f"num_samples must be >= 1, got {num_samples}")
+    plot_smooth = int(cfg.get("plot_smooth", 0))
+    if plot_smooth < 0:
+        raise ValueError(f"plot_smooth must be >= 0, got {plot_smooth}")
+    print(f"[Eval] Using diffusion multi-sample averaging: {num_samples}")
+    if plot_smooth > 1:
+        print(f"[Plot] Moving average smoothing window = {plot_smooth}")
 
     bundle = build_eval_model_bundle(cfg=cfg, device=device)
     load_stagec_checkpoint(bundle=bundle, stagec_path=os.path.join(run_dir, "stageC_diff_best.pt"), device=device)
@@ -138,15 +147,18 @@ def evaluate_target_domain(
             t_e = bundle.time_embedder(t_index)
             cond = bundle.cond_fusion(z, e_h, e_p, t_e)
 
-            y_hat_norm = bundle.ddpm.sample(
-                shape=(x_his_norm.size(0), int(cfg["horizon"]), int(cfg.get("freq", 250))),
-                condition=cond,
-                device=device,
-                method=str(cfg.get("sampling", "ddpm")),
-            )
-
-            if bundle.domain_adapter is not None:
-                y_hat_norm, _gamma, _beta = bundle.domain_adapter(y_hat_norm, x_his_norm)
+            pred_samples = []
+            for _ in range(num_samples):
+                y_hat_i = bundle.ddpm.sample(
+                    shape=(x_his_norm.size(0), int(cfg["horizon"]), int(cfg.get("freq", 250))),
+                    condition=cond,
+                    device=device,
+                    method=str(cfg.get("sampling", "ddpm")),
+                )
+                if bundle.domain_adapter is not None:
+                    y_hat_i, _gamma, _beta = bundle.domain_adapter(y_hat_i, x_his_norm)
+                pred_samples.append(y_hat_i)
+            y_hat_norm = torch.stack(pred_samples, dim=0).mean(dim=0)
 
             y_hat_orig = _inverse_loc_torch(y_hat_norm, center=center, scale=scale)
             y_true_orig = _inverse_loc_torch(y_fut_norm, center=center, scale=scale)
@@ -190,6 +202,7 @@ def evaluate_target_domain(
         target_loc=args.target_loc,
         eval_stride=int(cfg["eval_stride"]),
         save_path=longcurve_path,
+        plot_smooth=plot_smooth,
     )
 
     plot_full_heatmap_raw(
@@ -223,6 +236,18 @@ def parse_args():
     parser.set_defaults(cover_tail=True)
     parser.add_argument("--viz_bins", type=str, default="50,85,180")
     parser.add_argument("--no_domain_adapter", action="store_true")
+    parser.add_argument(
+        "--num_samples",
+        type=int,
+        default=1,
+        help="Number of diffusion samples to average",
+    )
+    parser.add_argument(
+        "--plot_smooth",
+        type=int,
+        default=0,
+        help="Moving average window size for plotting predictions (0 disables smoothing)",
+    )
     return parser.parse_args()
 
 
@@ -243,6 +268,8 @@ def main():
     cfg["cover_tail"] = bool(args.cover_tail)
     cfg["viz_bins"] = args.viz_bins
     cfg["target_loc"] = int(args.target_loc)
+    cfg["num_samples"] = int(args.num_samples)
+    cfg["plot_smooth"] = int(args.plot_smooth)
     if args.no_domain_adapter:
         cfg["no_domain_adapter"] = True
 
