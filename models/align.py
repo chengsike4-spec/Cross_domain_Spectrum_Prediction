@@ -148,6 +148,8 @@ def map_loc_to_domain(loc_ids: torch.Tensor, source_locs: List[int]) -> torch.Te
     """
     Map actual location ids (e.g., [0,2]) into 2-way domain ids {0,1}.
     """
+    # The current Stage A DANN path is intentionally 2-way because LOLO training
+    # always uses the two non-target locations as source domains.
     if len(source_locs) != 2:
         raise ValueError("source_locs must contain exactly two locations")
     loc_a, loc_b = int(source_locs[0]), int(source_locs[1])

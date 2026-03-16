@@ -389,6 +389,7 @@ def build_lolo_split(
     if target_loc not in {0, 1, 2}:
         raise ValueError(f"target_loc must be one of 0,1,2; got {target_loc}")
 
+    # In this 3-location LOLO setup, the source pool is always the two non-target locations.
     source_locs = [loc for loc in [0, 1, 2] if loc != target_loc]
 
     # Fit normalizer using source locations only.

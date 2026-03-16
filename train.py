@@ -218,6 +218,7 @@ def stage_a_alignment_pretrain(
         dropout=args.dropout,
     ).to(device)
 
+    # Stage A adversarial alignment is defined over the two source locations picked by LOLO.
     domain_clf = DomainClassifier(in_dim=args.align_dim, hidden_dim=args.align_dim, n_domains=2).to(device)
 
     params = list(align_encoder.parameters())
@@ -241,6 +242,7 @@ def stage_a_alignment_pretrain(
             x_his, _y_fut, loc_id, _t_index, _sample_id = batch
             x_his = x_his.to(device)    # (B, 50, 250)
             loc_id = loc_id.to(device)  # (B,)
+            # Stage A remains strictly source-only; target windows must never appear here.
             assert bool(torch.all(loc_id != int(args.target_loc))), (
                 f"Source-only violation in Stage A: found target_loc={args.target_loc} in source batch"
             )
