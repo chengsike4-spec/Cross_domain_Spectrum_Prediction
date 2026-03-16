@@ -3,17 +3,7 @@ from typing import Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
-
-
-def moving_average(x: np.ndarray, window: int = 25) -> np.ndarray:
-    if window <= 1:
-        return x
-
-    pad = window // 2
-    x_pad = np.pad(x, (pad, pad), mode="edge")
-    kernel = np.ones(window) / window
-    y = np.convolve(x_pad, kernel, mode="valid")
-    return y
+from utils.smoothing import moving_average_1d, smooth_array_along_axis
 
 
 def plot_longcurve_raw(
@@ -24,6 +14,8 @@ def plot_longcurve_raw(
     eval_stride: int,
     save_path: str,
     plot_smooth: int = 0,
+    gt_label: str = "GT",
+    pred_label: str = "Pred_raw",
 ) -> None:
     """
     3x1 long-curve plot for selected bins.
@@ -39,13 +31,17 @@ def plot_longcurve_raw(
     for i, f_idx in enumerate(viz_bins):
         ax = axes[i]
         if int(plot_smooth) > 1:
-            pred_plot = moving_average(pred_long_raw[:, f_idx], window=int(plot_smooth))
-            pred_label = "Pred_raw (smoothed)"
+            gt_plot = moving_average_1d(gt_long_orig[:, f_idx], window=int(plot_smooth))
+            pred_plot = moving_average_1d(pred_long_raw[:, f_idx], window=int(plot_smooth))
+            gt_curve_label = f"{gt_label} (smoothed)"
+            pred_curve_label = f"{pred_label} (smoothed)"
         else:
+            gt_plot = gt_long_orig[:, f_idx]
             pred_plot = pred_long_raw[:, f_idx]
-            pred_label = "Pred_raw"
-        ax.plot(x, gt_long_orig[:, f_idx], label="GT", linewidth=1.5)
-        ax.plot(x, pred_plot, label=pred_label, linewidth=1.5, linestyle="--")
+            gt_curve_label = gt_label
+            pred_curve_label = pred_label
+        ax.plot(x, gt_plot, label=gt_curve_label, linewidth=1.5)
+        ax.plot(x, pred_plot, label=pred_curve_label, linewidth=1.5, linestyle="--")
         ax.set_ylabel("Power/RSS")
         ax.set_title(f"Target {target_loc} | Bin {f_idx} | stride={eval_stride}")
         ax.legend(loc="best")
@@ -64,17 +60,33 @@ def plot_full_heatmap_raw(
     target_loc: int,
     eval_stride: int,
     save_path: str,
+    plot_smooth: int = 0,
+    gt_label: str = "GT",
+    pred_label: str = "Pred_raw",
 ) -> None:
     """
     1x3 heatmap plot: GT / Pred_raw / Error.
 
     Inputs shape: (L, F)
     """
-    err = np.abs(pred_long_raw - gt_long_orig)
+    if int(plot_smooth) > 1:
+        gt_mat = smooth_array_along_axis(gt_long_orig, window=int(plot_smooth), axis=0)
+        pred_mat = smooth_array_along_axis(pred_long_raw, window=int(plot_smooth), axis=0)
+        gt_title = f"{gt_label} (smoothed)"
+        pred_title = f"{pred_label} (smoothed)"
+        err_title = "Error (smoothed)"
+    else:
+        gt_mat = gt_long_orig
+        pred_mat = pred_long_raw
+        gt_title = gt_label
+        pred_title = pred_label
+        err_title = "Error"
+
+    err = np.abs(pred_mat - gt_mat)
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 5.5))
-    mats = [gt_long_orig, pred_long_raw, err]
-    titles = ["GT", "Pred_raw", "Error"]
+    mats = [gt_mat, pred_mat, err]
+    titles = [gt_title, pred_title, err_title]
 
     for ax, mat, title in zip(axes, mats, titles):
         im = ax.imshow(mat, aspect="auto", origin="lower")

@@ -22,6 +22,7 @@ from utils.code_guard import assert_no_forbidden_token
 from utils.eval_protocol import build_target_eval_t_indices, inverse_roundtrip_sanity_check
 from utils.io import ensure_dir, save_json, save_normalizer_state
 from utils.metrics import compute_all_metrics, compute_window_level_metrics
+from utils.smoothing import smooth_array_along_axis
 from visualize import plot_full_heatmap_raw, plot_longcurve_raw
 from utils.seed import set_seed
 
@@ -104,6 +105,17 @@ def evaluate_zero_shot(
     if domain_adapter is not None:
         domain_adapter.eval()
 
+    eval_smooth = int(getattr(args, "eval_smooth", 0))
+    if eval_smooth < 0:
+        raise ValueError(f"--eval_smooth must be >= 0, got {eval_smooth}")
+    plot_smooth = int(getattr(args, "plot_smooth", 0))
+    if plot_smooth < 0:
+        raise ValueError(f"--plot_smooth must be >= 0, got {plot_smooth}")
+    if eval_smooth > 1:
+        print(f"[Eval] Extra smoothed metrics window = {eval_smooth}")
+    if plot_smooth > 1:
+        print(f"[Plot] Extra smoothed plot window = {plot_smooth}")
+
     preds_raw = []
     gts = []
     t_indices_all = []
@@ -171,6 +183,17 @@ def evaluate_zero_shot(
     stitched_gt = y_true_sorted.reshape(-1, y_true.shape[-1])
     stitched_metrics = compute_all_metrics(y_true=stitched_gt, y_pred=stitched_pred)
 
+    window_metrics_smoothed = None
+    stitched_metrics_smoothed = None
+    if eval_smooth > 1:
+        y_true_smooth = smooth_array_along_axis(y_true, window=eval_smooth, axis=1)
+        y_pred_smooth = smooth_array_along_axis(y_pred_raw, window=eval_smooth, axis=1)
+        window_metrics_smoothed = compute_window_level_metrics(y_true=y_true_smooth, y_pred=y_pred_smooth)
+
+        stitched_gt_smooth = smooth_array_along_axis(stitched_gt, window=eval_smooth, axis=0)
+        stitched_pred_smooth = smooth_array_along_axis(stitched_pred, window=eval_smooth, axis=0)
+        stitched_metrics_smoothed = compute_all_metrics(y_true=stitched_gt_smooth, y_pred=stitched_pred_smooth)
+
     viz_bins = parse_viz_bins(args.viz_bins, args.freq)
     viz_dir = os.path.join(run_dir, "viz")
     os.makedirs(viz_dir, exist_ok=True)
@@ -196,10 +219,39 @@ def evaluate_zero_shot(
         ),
     )
 
-    return {
+    if plot_smooth > 1:
+        plot_longcurve_raw(
+            gt_long_orig=stitched_gt,
+            pred_long_raw=stitched_pred,
+            viz_bins=viz_bins,
+            target_loc=args.target_loc,
+            eval_stride=args.eval_stride,
+            save_path=os.path.join(
+                viz_dir,
+                f"target{args.target_loc}_longcurve_stride{args.eval_stride}_smoothw{plot_smooth}.png",
+            ),
+            plot_smooth=plot_smooth,
+        )
+        plot_full_heatmap_raw(
+            gt_long_orig=stitched_gt,
+            pred_long_raw=stitched_pred,
+            target_loc=args.target_loc,
+            eval_stride=args.eval_stride,
+            save_path=os.path.join(
+                viz_dir,
+                f"target{args.target_loc}_heatmap_full_stride{args.eval_stride}_smoothw{plot_smooth}.png",
+            ),
+            plot_smooth=plot_smooth,
+        )
+
+    metrics = {
         "window_level": window_metrics,
         "stitched": stitched_metrics,
     }
+    if window_metrics_smoothed is not None and stitched_metrics_smoothed is not None:
+        metrics["window_level_smoothed"] = window_metrics_smoothed
+        metrics["stitched_smoothed"] = stitched_metrics_smoothed
+    return metrics
 
 
 def stage_a_alignment_pretrain(
@@ -576,6 +628,18 @@ def parse_args():
         default="50,85,180",
         help="Exactly three comma-separated frequency bin indices for long-curve plots",
     )
+    parser.add_argument(
+        "--plot_smooth",
+        type=int,
+        default=0,
+        help="Moving average window size for extra smoothed GT/Pred plots (0 disables)",
+    )
+    parser.add_argument(
+        "--eval_smooth",
+        type=int,
+        default=0,
+        help="Moving average window size for extra smoothed metrics over GT/Pred (0 disables)",
+    )
     parser.add_argument("--no_domain_adapter", action="store_true")
     parser.add_argument("--adapter_patch_size", type=int, default=10)
     parser.add_argument("--adapter_hidden_dim", type=int, default=128)
@@ -749,12 +813,10 @@ def main():
     )
 
     print("[Eval] Zero-shot target metrics on original scale:")
-    print("  window_level:")
-    for k, v in metrics["window_level"].items():
-        print(f"    {k}: {v:.6f}")
-    print("  stitched:")
-    for k, v in metrics["stitched"].items():
-        print(f"    {k}: {v:.6f}")
+    for section, values in metrics.items():
+        print(f"  {section}:")
+        for k, v in values.items():
+            print(f"    {k}: {v:.6f}")
 
     save_json(metrics, os.path.join(run_dir, "metrics.json"))
 

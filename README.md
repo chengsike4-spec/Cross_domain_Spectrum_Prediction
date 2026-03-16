@@ -82,6 +82,10 @@ During target evaluation, the pipeline automatically creates:
   - `outputs/<run_id>/viz/target<loc>_longcurve_stride10_raw.png`
 - Full stitched heatmap (1x3 GT / Pred_raw / Error):
   - `outputs/<run_id>/viz/target<loc>_heatmap_full_stride10_raw.png`
+- Optional smoothed long-curve stitched plot (3x1, GT_smooth vs Pred_smooth):
+  - `outputs/<run_id>/viz/target<loc>_longcurve_stride10_smoothw25.png`
+- Optional smoothed full stitched heatmap (1x3 GT_smooth / Pred_smooth / Error_smooth):
+  - `outputs/<run_id>/viz/target<loc>_heatmap_full_stride10_smoothw25.png`
 
 Controls:
 
@@ -89,6 +93,8 @@ Controls:
 --eval_stride 10
 --cover_tail
 --viz_bins 50,85,180
+--plot_smooth 25
+--eval_smooth 25
 --no_domain_adapter
 ```
 
@@ -96,6 +102,8 @@ Evaluation metrics are saved to `outputs/<run_id>/metrics.json` with:
 
 - `window_level`
 - `stitched`
+- `window_level_smoothed` when `--eval_smooth > 1`
+- `stitched_smoothed` when `--eval_smooth > 1`
 
 ## Ablations
 
@@ -139,6 +147,12 @@ Use DDIM sampling for faster evaluation:
 
 ```bash
 python evaluate.py --csv merged_power_data_sub6GHz_avg_per_minute.csv --target_loc 0 --run_dir outputs/target_0 --sampling ddim
+```
+
+Generate smoothed metrics and smoothed plots:
+
+```bash
+python evaluate.py --csv merged_power_data_sub6GHz_avg_per_minute.csv --target_loc 0 --run_dir outputs/target_0 --eval_smooth 25 --plot_smooth 25
 ```
 
 ## Notes

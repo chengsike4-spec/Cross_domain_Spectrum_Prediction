@@ -25,6 +25,7 @@ from utils.code_guard import assert_no_forbidden_token
 from utils.eval_protocol import inverse_roundtrip_sanity_check
 from utils.io import load_json, load_normalizer_state, save_json
 from utils.metrics import compute_all_metrics, compute_window_level_metrics
+from utils.smoothing import smooth_array_along_axis
 from visualize import plot_full_heatmap_raw, plot_longcurve_raw
 
 
@@ -100,12 +101,17 @@ def evaluate_target_domain(
     num_samples = int(cfg.get("num_samples", 1))
     if num_samples <= 0:
         raise ValueError(f"num_samples must be >= 1, got {num_samples}")
+    eval_smooth = int(cfg.get("eval_smooth", 0))
+    if eval_smooth < 0:
+        raise ValueError(f"eval_smooth must be >= 0, got {eval_smooth}")
     plot_smooth = int(cfg.get("plot_smooth", 0))
     if plot_smooth < 0:
         raise ValueError(f"plot_smooth must be >= 0, got {plot_smooth}")
     print(f"[Eval] Using diffusion multi-sample averaging: {num_samples}")
+    if eval_smooth > 1:
+        print(f"[Eval] Extra smoothed metrics window = {eval_smooth}")
     if plot_smooth > 1:
-        print(f"[Plot] Moving average smoothing window = {plot_smooth}")
+        print(f"[Plot] Extra smoothed plot window = {plot_smooth}")
 
     bundle = build_eval_model_bundle(cfg=cfg, device=device)
     load_stagec_checkpoint(bundle=bundle, stagec_path=os.path.join(run_dir, "stageC_diff_best.pt"), device=device)
@@ -182,6 +188,17 @@ def evaluate_target_domain(
 
     stitched = compute_all_metrics(y_true=gt_long, y_pred=pred_long_raw)
 
+    window_level_smoothed = None
+    stitched_smoothed = None
+    if eval_smooth > 1:
+        y_true_smooth = smooth_array_along_axis(y_true, window=eval_smooth, axis=1)
+        y_pred_smooth = smooth_array_along_axis(y_pred_raw, window=eval_smooth, axis=1)
+        window_level_smoothed = compute_window_level_metrics(y_true=y_true_smooth, y_pred=y_pred_smooth)
+
+        gt_long_smooth = smooth_array_along_axis(gt_long, window=eval_smooth, axis=0)
+        pred_long_smooth = smooth_array_along_axis(pred_long_raw, window=eval_smooth, axis=0)
+        stitched_smoothed = compute_all_metrics(y_true=gt_long_smooth, y_pred=pred_long_smooth)
+
     viz_bins = parse_viz_bins(str(cfg.get("viz_bins", "50,85,180")), int(cfg.get("freq", 250)))
     viz_dir = os.path.join(run_dir, "viz")
     os.makedirs(viz_dir, exist_ok=True)
@@ -202,7 +219,6 @@ def evaluate_target_domain(
         target_loc=args.target_loc,
         eval_stride=int(cfg["eval_stride"]),
         save_path=longcurve_path,
-        plot_smooth=plot_smooth,
     )
 
     plot_full_heatmap_raw(
@@ -213,10 +229,40 @@ def evaluate_target_domain(
         save_path=heatmap_path,
     )
 
+    if plot_smooth > 1:
+        longcurve_smooth_path = os.path.join(
+            viz_dir,
+            f"target{args.target_loc}_longcurve_stride{int(cfg['eval_stride'])}_smoothw{plot_smooth}.png",
+        )
+        heatmap_smooth_path = os.path.join(
+            viz_dir,
+            f"target{args.target_loc}_heatmap_full_stride{int(cfg['eval_stride'])}_smoothw{plot_smooth}.png",
+        )
+        plot_longcurve_raw(
+            gt_long_orig=gt_long,
+            pred_long_raw=pred_long_raw,
+            viz_bins=viz_bins,
+            target_loc=args.target_loc,
+            eval_stride=int(cfg["eval_stride"]),
+            save_path=longcurve_smooth_path,
+            plot_smooth=plot_smooth,
+        )
+        plot_full_heatmap_raw(
+            gt_long_orig=gt_long,
+            pred_long_raw=pred_long_raw,
+            target_loc=args.target_loc,
+            eval_stride=int(cfg["eval_stride"]),
+            save_path=heatmap_smooth_path,
+            plot_smooth=plot_smooth,
+        )
+
     metrics = {
         "window_level": window_level,
         "stitched": stitched,
     }
+    if window_level_smoothed is not None and stitched_smoothed is not None:
+        metrics["window_level_smoothed"] = window_level_smoothed
+        metrics["stitched_smoothed"] = stitched_smoothed
 
     save_json(metrics, os.path.join(run_dir, "metrics.json"))
     return metrics
@@ -246,7 +292,13 @@ def parse_args():
         "--plot_smooth",
         type=int,
         default=0,
-        help="Moving average window size for plotting predictions (0 disables smoothing)",
+        help="Moving average window size for extra smoothed GT/Pred plots (0 disables)",
+    )
+    parser.add_argument(
+        "--eval_smooth",
+        type=int,
+        default=0,
+        help="Moving average window size for extra smoothed metrics over GT/Pred (0 disables)",
     )
     return parser.parse_args()
 
@@ -270,18 +322,17 @@ def main():
     cfg["target_loc"] = int(args.target_loc)
     cfg["num_samples"] = int(args.num_samples)
     cfg["plot_smooth"] = int(args.plot_smooth)
+    cfg["eval_smooth"] = int(args.eval_smooth)
     if args.no_domain_adapter:
         cfg["no_domain_adapter"] = True
 
     metrics = evaluate_target_domain(cfg=cfg, args=args, run_dir=run_dir)
 
     print("[Eval] Zero-shot target metrics on original scale:")
-    print("  window_level:")
-    for k, v in metrics["window_level"].items():
-        print(f"    {k}: {v:.6f}")
-    print("  stitched:")
-    for k, v in metrics["stitched"].items():
-        print(f"    {k}: {v:.6f}")
+    for section, values in metrics.items():
+        print(f"  {section}:")
+        for k, v in values.items():
+            print(f"    {k}: {v:.6f}")
 
 
 if __name__ == "__main__":
